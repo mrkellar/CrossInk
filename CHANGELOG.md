@@ -3,6 +3,7 @@
 ## [v1.3.0] - 2026-05-21
 
 ### Added
+- Added a **Cover + Progress** sleep screen mode: the current book cover fills the screen, with the read portion shown at full contrast and the unread portion faded (washed-out cover art visible through a 50% dither), plus title, author, and percentage below.
 - Added Back/Cancel support while downloading books from OPDS catalogs.
 - Added a Recent Books long-press menu in both List and Grid views with delete, cache delete, completion, and remove-from-recents actions.
 - Added a Minimal sleep screen option that shows the current book cover and reading progress on a dark background.

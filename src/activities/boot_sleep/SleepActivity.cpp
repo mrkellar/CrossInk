@@ -413,6 +413,8 @@ void SleepActivity::onEnter() {
       return renderReadingStatsSleepScreen();
     case (CrossPointSettings::SLEEP_SCREEN_MODE::MINIMAL_SLEEP):
       return renderMinimalSleepScreen();
+    case (CrossPointSettings::SLEEP_SCREEN_MODE::COVER_PROGRESS):
+      return renderCoverProgressSleepScreen();
     default:
       return renderDefaultSleepScreen();
   }
@@ -859,4 +861,103 @@ void SleepActivity::renderOverlaySleepScreen() const {
   renderer.displayGrayBuffer(TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
   renderer.setRenderMode(GfxRenderer::BW);
   renderer.restoreBwBuffer();
+}
+
+void SleepActivity::renderCoverProgressSleepScreen() const {
+  const std::string& path = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
+  if (path.empty()) {
+    return renderDefaultSleepScreen();
+  }
+
+  const RecentBook book = recentBookForPath(path);
+  const float progressFraction = RecentBookProgress::loadPercent(book);
+  const int pct = RecentBookProgress::hasPercent(progressFraction)
+                      ? static_cast<int>(progressFraction + 0.5f)
+                      : 0;
+
+  const std::string coverBmpPath = SleepCoverAssets::cachedCoverPathFor(path, false);
+  if (coverBmpPath.empty()) {
+    return renderDefaultSleepScreen();
+  }
+
+  FsFile coverFile;
+  if (!Storage.openFileForRead("SLP", coverBmpPath, coverFile)) {
+    return renderDefaultSleepScreen();
+  }
+
+  Bitmap bitmap(coverFile);
+  if (bitmap.parseHeaders() != BmpReaderError::Ok) {
+    return renderDefaultSleepScreen();
+  }
+
+  const int pageWidth = renderer.getScreenWidth();
+  const int pageHeight = renderer.getScreenHeight();
+  const int lineH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int textAreaH = lineH * 3 + 16;
+  const int coverMaxH = pageHeight - textAreaH;
+
+  float scale = 1.0f;
+  if (bitmap.getWidth() > pageWidth || bitmap.getHeight() > coverMaxH) {
+    const float sw = static_cast<float>(pageWidth) / static_cast<float>(bitmap.getWidth());
+    const float sh = static_cast<float>(coverMaxH) / static_cast<float>(bitmap.getHeight());
+    scale = std::min(sw, sh);
+  }
+  const int scaledW = static_cast<int>(std::floor(static_cast<float>(bitmap.getWidth()) * scale));
+  const int scaledH = static_cast<int>(std::floor(static_cast<float>(bitmap.getHeight()) * scale));
+  const int imgX = (pageWidth - scaledW) / 2;
+  const int imgY = (coverMaxH - scaledH) / 2;
+  const int revealedPx = (scaledH * pct) / 100;
+
+  // Allocate row buffers on the heap; raw BMP stride can be up to ~100 bytes for 1-bit covers.
+  const int outputRowSize = (bitmap.getWidth() + 3) / 4;
+  uint8_t* outputRow = new (std::nothrow) uint8_t[outputRowSize];
+  uint8_t* rowBuf = new (std::nothrow) uint8_t[bitmap.getRowBytes()];
+  if (!outputRow || !rowBuf) {
+    delete[] outputRow;
+    delete[] rowBuf;
+    LOG_ERR("SLP", "Cover progress: OOM for row buffers");
+    return renderDefaultSleepScreen();
+  }
+
+  renderer.clearScreen();
+
+  const bool isScaled = scale < 1.0f;
+  for (int bmpY = 0; bmpY < bitmap.getHeight(); bmpY++) {
+    if (bitmap.readNextRow(outputRow, rowBuf) != BmpReaderError::Ok) {
+      break;
+    }
+    const int bmpYOffset = bitmap.isTopDown() ? bmpY : bitmap.getHeight() - 1 - bmpY;
+    const int screenY = imgY + (isScaled ? static_cast<int>(std::floor(bmpYOffset * scale)) : bmpYOffset);
+    if (screenY < 0 || screenY >= coverMaxH) continue;
+    const bool inFadedRegion = (screenY - imgY) >= revealedPx;
+
+    for (int bmpX = 0; bmpX < bitmap.getWidth(); bmpX++) {
+      const int screenX = imgX + (isScaled ? static_cast<int>(std::floor(bmpX * scale)) : bmpX);
+      if (screenX < 0 || screenX >= pageWidth) continue;
+
+      // 2-bit packed output: val < 3 == black, val == 3 == white
+      const uint8_t val = outputRow[bmpX / 4] >> (6 - ((bmpX * 2) % 8)) & 0x3;
+      if (val >= 3) continue;  // white — always skip
+
+      if (!inFadedRegion || (screenX + screenY) % 2 == 0) {
+        renderer.drawPixel(screenX, screenY, true);
+      }
+      // faded region + off-dither position: leave white (washed-out cover shows through)
+    }
+  }
+
+  delete[] outputRow;
+  delete[] rowBuf;
+
+  const int textY = coverMaxH + 6;
+  renderer.drawCenteredText(SMALL_FONT_ID, textY, book.title.c_str());
+  renderer.drawCenteredText(SMALL_FONT_ID, textY + lineH + 2, book.author.c_str());
+
+  char pctBuf[8] = {};
+  if (RecentBookProgress::hasPercent(progressFraction)) {
+    snprintf(pctBuf, sizeof(pctBuf), "%d%%", pct);
+  }
+  renderer.drawCenteredText(SMALL_FONT_ID, textY + (lineH + 2) * 2, pctBuf);
+
+  renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
 }
